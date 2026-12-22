@@ -75,7 +75,7 @@
     <compiler-plugin.version>3.16.0</compiler-plugin.version>
     <surefire-plugin.version>3.6.0</surefire-plugin.version>
     <indy.version>3.4.5</indy.version>
-    <wiremock.version>3.13.2</wiremock.version>
+    <wiremock.version>3.13.3</wiremock.version>
 
     <version.com.github.package-url>1.5.0</version.com.github.package-url>
 
