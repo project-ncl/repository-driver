@@ -215,4 +215,12 @@ public class Configuration {
     public Optional<List<String>> getBuildGroupConstituentsGroup(BuildCategory buildCategory) {
         return getConfigListString(buildCategory, "build-group-constituents.group");
     }
+
+    public Optional<List<String>> getBuildGroupConstituentsTempRemoteUrls(BuildCategory buildCategory) {
+        return getConfigListString(buildCategory, "build-group-constituents.temp-remote-urls");
+    }
+
+    public Optional<List<String>> getBuildGroupConstituentsRemoteUrls(BuildCategory buildCategory) {
+        return getConfigListString(buildCategory, "build-group-constituents.remote-urls");
+    }
 }

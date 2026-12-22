@@ -81,6 +81,18 @@ repository-driver:
         hosted: [] # deliberately left empty
         group:
           - builds-untested+shared-imports+public
+        # Remote URLs added at the end of every build group of the category, so they are only asked when the other
+        # constituents (e.g. Maven Central) miss or fail, e.g. with HTTP 429. An existing remote with the same URL
+        # (ignoring a trailing slash) is reused, otherwise an i-<host> remote is created. Usually set per category:
+        # build-categories:
+        #   <category>:
+        #     build-group-constituents:
+        #       temp-remote-urls:
+        #         - <public-central-mirror-url>
+        #         - <internal-central-proxy-url>
+        #       remote-urls:
+        #         - <public-central-mirror-url>
+        #         - <internal-central-proxy-url>
 
   ignored-path-patterns:
     archive:
@@ -173,10 +185,16 @@ repository-driver:
         build-group-constituents:
           temp-hosted:
             - central
-          temp-group: []
+          temp-remote-urls:
+            - https://mirror.example.com/maven-central/
+          temp-group:
+            - service-temp-group
           hosted:
             - central
-          group: []
+          remote-urls:
+            - https://mirror.example.com/maven-central/
+          group:
+            - service-group
     ignored-path-patterns:
       archive:
         maven: [".*/maven-metadata\\.xml(\\..+)?$"]
