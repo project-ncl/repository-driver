@@ -5,7 +5,9 @@ import static org.jboss.pnc.repositorydriver.Driver.GRADLE_PLUGINS_REPO;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -38,6 +40,8 @@ public class BuildGroupBuilder {
     private Group buildGroup;
     private String packageType;
     private String buildContentId;
+    private StoreListingDTO<RemoteRepository> existingRemotes;
+    private final Map<String, StoreKey> createdRemotes = new HashMap<>();
 
     // use #builder
     private BuildGroupBuilder() {
@@ -76,13 +80,15 @@ public class BuildGroupBuilder {
      * <li>public (Group)</li>
      * <li>any build-type-specific repos</li>
      * </ol>
+     * Remote URLs configured for the build category (remote-urls / temp-remote-urls) are added last, so they are
+     * only asked when the other constituents (e.g. Maven Central) do not provide the content or fail (e.g. HTTP 429).
      *
      * @param buildType the build type
      */
     public BuildGroupBuilder addGlobalConstituents(
             BuildType buildType,
             BuildCategory buildCategory,
-            boolean tempBuild) {
+            boolean tempBuild) throws IndyClientException {
         // 1. global builds artifacts
         if (tempBuild) {
             for (String hostedTempConstituent : configuration.getBuildGroupConstituentsTempHosted(buildCategory)
@@ -114,6 +120,11 @@ public class BuildGroupBuilder {
                 // no build-type-specific constituents for others
                 break;
         }
+
+        // fallback repos, e.g. mirrors of Maven Central
+        addConfiguredRemotes(
+                (tempBuild ? configuration.getBuildGroupConstituentsTempRemoteUrls(buildCategory)
+                        : configuration.getBuildGroupConstituentsRemoteUrls(buildCategory)).orElse(List.of()));
         return this;
     }
 
@@ -146,50 +157,83 @@ public class BuildGroupBuilder {
                         .filter(Objects::nonNull)
                         .collect(Collectors.toSet());
 
-                StoreListingDTO<RemoteRepository> existingRepos = indy.stores().listRemoteRepositories(packageType);
                 for (ArtifactRepository repository : repositories) {
-                    StoreKey remoteKey = null;
-                    for (RemoteRepository existingRepo : existingRepos) {
-                        if (StringUtils.equals(existingRepo.getUrl(), repository.getUrl())) {
-                            remoteKey = existingRepo.getKey();
-                            break;
-                        }
+                    StoreKey remoteKey = findOrCreateRemote(
+                            repository,
+                            "from repository declaration removed by PME",
+                            "Creating extra remote repository " + repository.getName() + " (" + repository.getId()
+                                    + ") repo: " + buildContentId);
+                    if (!buildGroup.getConstituents().contains(remoteKey)) {
+                        buildGroup.addConstituent(remoteKey);
                     }
-
-                    if (remoteKey == null) {
-                        // this is basically an implied repo, so using the same prefix "i-"
-                        String remoteName = "i-" + convertIllegalCharacters(repository.getId());
-
-                        // find a free repository ID for the newly created repo
-                        remoteKey = new StoreKey(packageType, StoreType.remote, remoteName);
-                        int i = 2;
-                        while (indy.stores().exists(remoteKey)) {
-                            remoteKey = new StoreKey(packageType, StoreType.remote, remoteName + "-" + i++);
-                        }
-
-                        RemoteRepository remoteRepo = new RemoteRepository(
-                                packageType,
-                                remoteKey.getName(),
-                                repository.getUrl());
-                        remoteRepo.setAllowReleases(repository.getReleases());
-                        remoteRepo.setAllowSnapshots(repository.getSnapshots());
-                        remoteRepo.setDescription(
-                                "Implicitly created " + packageType + " repo for: " + repository.getName() + " ("
-                                        + repository.getId() + ") from repository declaration removed by PME (repo: "
-                                        + buildContentId + ")");
-                        indy.stores()
-                                .create(
-                                        remoteRepo,
-                                        "Creating extra remote repository " + repository.getName() + " ("
-                                                + repository.getId() + ") repo: " + buildContentId,
-                                        RemoteRepository.class);
-                    }
-
-                    buildGroup.addConstituent(remoteKey);
                 }
             }
         }
         return this;
+    }
+
+    /**
+     * Adds remote repositories configured for the build category (e.g. an internal Maven Central mirror). Unlike extra
+     * repositories, they are part of every build group of the category.
+     */
+    private void addConfiguredRemotes(List<String> repositoryUrls) throws IndyClientException {
+        for (String url : repositoryUrls) {
+            if (StringUtils.isBlank(url)) {
+                continue;
+            }
+            ArtifactRepository repository = createArtifactRepository(url.trim());
+            if (repository == null) {
+                continue;
+            }
+            StoreKey remoteKey = findOrCreateRemote(
+                    repository,
+                    "from repository-driver build category configuration",
+                    "Creating configured remote repository " + repository.getUrl() + " repo: " + buildContentId);
+            if (!buildGroup.getConstituents().contains(remoteKey)) {
+                buildGroup.addConstituent(remoteKey);
+            }
+        }
+    }
+
+    /**
+     * Reuses the remote repository with the same URL (ignoring a trailing slash) or creates a new "i-" prefixed one.
+     */
+    private StoreKey findOrCreateRemote(ArtifactRepository repository, String origin, String changelog)
+            throws IndyClientException {
+        StoreKey created = createdRemotes.get(normalizeUrl(repository.getUrl()));
+        if (created != null) {
+            return created;
+        }
+        if (existingRemotes == null) {
+            existingRemotes = indy.stores().listRemoteRepositories(packageType);
+        }
+        if (existingRemotes != null && existingRemotes.getItems() != null) {
+            for (RemoteRepository existingRepo : existingRemotes) {
+                if (StringUtils.equals(normalizeUrl(existingRepo.getUrl()), normalizeUrl(repository.getUrl()))) {
+                    return existingRepo.getKey();
+                }
+            }
+        }
+
+        // this is basically an implied repo, so using the same prefix "i-"
+        String remoteName = "i-" + convertIllegalCharacters(repository.getId());
+
+        // find a free repository ID for the newly created repo
+        StoreKey remoteKey = new StoreKey(packageType, StoreType.remote, remoteName);
+        int i = 2;
+        while (indy.stores().exists(remoteKey)) {
+            remoteKey = new StoreKey(packageType, StoreType.remote, remoteName + "-" + i++);
+        }
+
+        RemoteRepository remoteRepo = new RemoteRepository(packageType, remoteKey.getName(), repository.getUrl());
+        remoteRepo.setAllowReleases(repository.getReleases());
+        remoteRepo.setAllowSnapshots(repository.getSnapshots());
+        remoteRepo.setDescription(
+                "Implicitly created " + packageType + " repo for: " + repository.getName() + " ("
+                        + repository.getId() + ") " + origin + " (repo: " + buildContentId + ")");
+        indy.stores().create(remoteRepo, changelog, RemoteRepository.class);
+        createdRemotes.put(normalizeUrl(repository.getUrl()), remoteKey);
+        return remoteKey;
     }
 
     /**
@@ -224,6 +268,10 @@ public class BuildGroupBuilder {
         }
 
         return result;
+    }
+
+    private static String normalizeUrl(String url) {
+        return StringUtils.removeEnd(StringUtils.trimToEmpty(url), "/");
     }
 
     public Group build() {
